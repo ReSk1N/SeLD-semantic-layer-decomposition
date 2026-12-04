@@ -1,0 +1,10 @@
+[project]
+name = "seld-semantic-layer-decomposition"
+version = "0.1.0"
+description = "SeLD: Semantic Layer Decomposition for digital collages"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "datasets>=4.4.1",
+    "pillow>=10.0.0",
+]
