@@ -2,7 +2,7 @@ import os
 import argparse
 from pathlib import Path
 from PIL import Image
-from semantic_layerd_pro import SemanticLayerD
+from semantic_layerd import SemanticLayerD
 
 # 支援的圖片副檔名
 IMG_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff"}
@@ -28,7 +28,7 @@ def find_all_image_tasks(input_dir: Path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=str, required=True, help="Input folder containing images")
-    parser.add_argument("--weights", type=str, required=True, help="Path to your model_last.pth (or safetensors)")
+    parser.add_argument("--weights", type=str, required=True, help="Path to checkpoint (.pth or .safetensors)")
     parser.add_argument("--output", type=str, default="./results", help="Output root directory")
     parser.add_argument("--device", type=str, default="cuda", help="Device: cuda/cpu")
     parser.add_argument("--max_iterations", type=int, default=12, help="decompose max_iterations")
@@ -59,25 +59,14 @@ def main():
             out_dir = output_root / task_name
             out_dir.mkdir(parents=True, exist_ok=True)
 
-            # --- 新增：定義 Inpainting 儲存路徑 ---
             inp_dir = out_dir / "inpainting"
-            # ------------------------------------
-
-            # 載入圖片
             img = Image.open(img_path).convert("RGB")
-
-            # 儲存原圖備查
             img.save(out_dir / "original.png")
 
-            # Debug 設定
-            debug_dir = None
-            if args.debug:
-                debug_dir = str(out_dir / "debug")
-
-            # 執行分解
+            debug_dir = str(out_dir / "debug") if args.debug else None
             layers = layerd.decompose(
                 img,
-                inpainting_dir=inp_dir, # <-- 傳入 inpainting_dir
+                inpainting_dir=inp_dir,
                 max_iterations=args.max_iterations,
                 debug_dir=debug_dir,
                 debug_base_tag=task_name,

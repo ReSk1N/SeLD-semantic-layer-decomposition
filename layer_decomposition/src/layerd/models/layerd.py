@@ -73,21 +73,16 @@ class LayerD:
         image_rgb = np.array(image.convert("RGB"))
         kernel_size = self._calc_kernel_size(image)
 
-        # 1. 取得模型預測
         alpha = self.matting_model(image)
-
-        # =========== [修改點 1] 強制二值化 (Binarization) ===========
-        # 將 0.5 以下設為 0，0.5 以上設為 1，確保沒有半透明
         alpha[alpha > threshold] = 1.0
         alpha[alpha <= threshold] = 0.0
-        # ========================================================
 
         hard_mask = alpha > self._th_alpha
-        if hard_mask.sum() == 0:  # No content
-            print("🛑 停止原因：找不到前景 (Mask is empty)")
+        if hard_mask.sum() == 0:
+            print("Stop: empty foreground mask")
             return None, image
-        if np.mean(hard_mask) > 0.99:  # Full content
-            print("🛑 停止原因：全是前景 (Full content detected)")
+        if np.mean(hard_mask) > 0.99:
+            print("Stop: foreground covers entire canvas")
             return None, image
 
         if self.fg_refine:
@@ -134,24 +129,20 @@ class LayerD:
                     alpha[target_mask] = np.maximum(alpha[target_mask], _refined_alpha[target_mask])
                     fg_rgb[target_mask & (_refined_alpha > 0)] = _refined_color[target_mask & (_refined_alpha > 0)]
 
-        # =========== [修改點 2] 輸出前最後確保 ===========
-        # 再次強制二值化，防止上面的 fg_refine 引入半透明邊緣
+        # Re-binarize in case fg_refine introduced soft edges
         alpha[alpha > threshold] = 1.0
         alpha[alpha <= threshold] = 0.0
-        # ===============================================
 
         background = Image.fromarray(bg)
-        
-        # 組合前景圖：RGB + Alpha
         foreground = Image.fromarray(np.dstack([fg_rgb, np.array(alpha * 255, dtype=np.uint8)])).convert("RGBA")
 
         return foreground, background
 
     def decompose(
-        self, 
-        image: Image.Image, 
-        max_iterations: int = 3, 
-        threshold: float = 0.5  # <--- 新增這裡
+        self,
+        image: Image.Image,
+        max_iterations: int = 3,
+        threshold: float = 0.5,
     ) -> list[Image.Image]:
         
         bg_list = []

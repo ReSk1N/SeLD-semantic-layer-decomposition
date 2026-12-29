@@ -2,128 +2,69 @@
 
 ![SeLD Poster](assets/poster.png)
 
-## Overview
+4-stage pipeline for decomposing raster graphic designs and digital collages into separate RGBA layers (Background, Photos/Images, SVG/Vector Graphics, and Text).
 
-**SeLD (Semantic Layer Decomposition)** is a modular 4-stage pipeline for decomposing complex raster graphic designs and digital collages into clean, editable semantic RGBA layers (**Background**, **Photos/Images**, **SVG/Vector Graphics**, and **Text**).
+Rather than binary foreground extraction, SeLD splits non-text layers with a 3-class fine-tuned BiRefNet (Background / SVG / Image), trained with Weighted Cross-Entropy + Tversky + Multi-Class IoU loss, paired with hysteresis region growing, ghost-artifact cleanup, and LaMa inpainting. On the DLCV final challenge benchmark, this improves the score from 0.329 (baseline) to 0.508-0.530.
 
-Instead of treating layer decomposition as generic binary foreground extraction, SeLD reformulates it as **3-Class Semantic Segmentation** powered by a fine-tuned **BiRefNet**, a **Hybrid Loss** (Weighted Cross-Entropy + Tversky + Multi-Class IoU), a **Domain-Aware Inference Engine** (Hierarchical Priority + Hysteresis Connectivity + Gap Bridging), and **LaMa** inpainting—improving the benchmark score from **0.329** (baseline) to **0.508–0.530**.
+## Method Summary
+- **3-Class Segmentation**: Class 0 = Background, Class 1 = SVG/flat graphics (frames, icons, stickers), Class 2 = Photographic elements.
+- **Hybrid Loss**: Weighted Cross-Entropy (`1:10:10`) for class imbalance, Tversky loss (`alpha=0.7, beta=0.3`) to penalize false positives harder than false negatives, and Multi-Class IoU loss for cleaner boundaries.
+- **Inference Post-Processing**: Small-object boosting for foreground stickers, dual-threshold hysteresis growing (with flat-color expansion for SVGs), primary component grouping, and ghost detection with OpenCV Telea fallback when LaMa leaves faint outlines.
 
-## Key Innovations
-
-1. **3-Class Semantic Reformulation**
-   - **Class 0 — Background:** Canvas or underlying layer.
-   - **Class 1 — SVG / Graphics:** Sharp, flat elements (frames, stickers, icons).
-   - **Class 2 — Image / Photo:** Natural photographic elements (people, objects).
-2. **Hybrid Loss for Extreme Class Imbalance**
-   - **Weighted Cross-Entropy (`1:10:10`)** to elevate rare graphic/photo foreground classes.
-   - **Tversky Loss** to penalize false positives harder than false negatives and suppress background artifacts.
-   - **Multi-Class IoU Loss** for crisp alpha/boundary delineation.
-3. **Domain-Aware Inference Engine**
-   - **Hierarchical Priority:** Prioritizes high-confidence SVG graphics before photographic layers, matching real graphic design stacking order.
-   - **Hysteresis Region Growing:** Dual-thresholding (high threshold for confident seeds, low threshold for connected expansion) preserves fine details such as hair without introducing disconnected noise.
-   - **Gap Bridging:** Morphological post-processing heals small mask disconnections before LaMa inpainting.
-
-## Pipeline Architecture
-
+## Pipeline
 ```text
 Input Collage
-   │
-   ▼
-[1] text_detection/       PaddleOCR text detection, cropping & bbox metadata
-   │
-   ▼
-[2] inpainting/           Dual-mask LaMa background restoration (text removal)
-   │
-   ▼
-[3] layer_decomposition/  Iterative 3-class BiRefNet segmentation + LaMa loop
-   │
-   ▼
-[4] scripts/organize_layers.py   Bottom-to-top RGBA layer assembly (BG -> FG -> Text)
+   |
+   v
+[1] text_detection/              PaddleOCR detection, stroke masking & bbox_info.json
+   |
+   v
+[2] inpainting/                  Dual-mask LaMa text removal
+   |
+   v
+[3] layer_decomposition/         Iterative 3-class BiRefNet + LaMa peeling loop
+   |
+   v
+[4] scripts/organize_layers.py   Bottom-to-top RGBA assembly (BG -> FG -> Text)
 ```
 
-## Evaluation & Ablation Results
-
-Evaluated on the DLCV Final Challenge layer decomposition benchmark:
-
+## Ablation Results (DLCV Benchmark)
 | Pipeline Variant | Total Score | Global Reconstruction | Per-Layer Reconstruction |
 | :--- | :---: | :---: | :---: |
-| **Full Pipeline + Hybrid Loss (Ours)** | **0.508** | **0.852** | **0.587** |
+| Full Pipeline + Hybrid Loss | 0.508 | 0.852 | 0.587 |
 | Full Pipeline (CE + IoU Only) | 0.505 | 0.859 | 0.601 |
 | Full Pipeline (No Finetuning) | 0.403 | 0.789 | 0.719 |
 | Original Baseline | 0.329 | 0.861 | 0.766 |
 
-*(With domain-aware inference refinements, the full SeLD framework reaches **0.530** overall score.)*
+With the full inference refinements in `semantic_layerd.py`, the overall score reaches 0.530.
 
-## Quickstart
+## Setup & Usage
+Each stage (`text_detection/`, `inpainting/`, `layer_decomposition/`) uses an isolated `uv` environment (`pyproject.toml` + `uv.lock`).
 
-### 1. Clone & Install `uv`
 ```bash
 git clone https://github.com/ReSk1N/SeLD-semantic-layer-decomposition.git
 cd SeLD-semantic-layer-decomposition
 pip install uv
-```
-Each pipeline stage (`text_detection/`, `inpainting/`, `layer_decomposition/`) manages its own isolated `uv` environment via `pyproject.toml` and `uv.lock`.
 
-### 2. Download Fine-Tuned BiRefNet Checkpoint
-```bash
+# Download fine-tuned BiRefNet checkpoint (places Tversky.safetensors in repo root)
 bash scripts/download_checkpoint.sh
-```
-Place `Tversky.safetensors` in the repository root (or set `WEIGHT_PATH=/path/to/weights.safetensors`).
 
-### 3. Run End-to-End Inference
-```bash
+# Run end-to-end inference
 bash scripts/run_pipeline.sh ./examples/inputs ./outputs
 ```
-Sample inputs and decomposed RGBA layer outputs are included under `examples/`.
 
-### 4. Fine-Tune 3-Class BiRefNet
-Edit `layer_decomposition/configs/semantic_train.yaml` (set `data_root` to your dataset directory), then run:
+Training 3-class BiRefNet (set `data_root` in `layer_decomposition/configs/semantic_train.yaml`):
 ```bash
 cd layer_decomposition
 uv run python tools/train.py config_path=configs/semantic_train.yaml data_root=/path/to/dataset
 ```
 
-### 5. Run Evaluation Suite
+Evaluation:
 ```bash
 cd evaluation
 python eval.py --sample_index 0
 python -m unittest discover -s tests
 ```
 
-## Repository Structure
-
-```text
-├── assets/
-│   └── poster.png                      # Project overview poster
-├── text_detection/                     # Stage 1: PaddleOCR text layer extraction
-│   ├── text_process.py
-│   ├── pyproject.toml & uv.lock
-│   └── requirements.txt
-├── inpainting/                         # Stage 2: Dual-mask LaMa background inpainting
-│   ├── batch_inpaint_lama_dualmask.py
-│   ├── pyproject.toml & uv.lock
-│   └── requirements.txt
-├── layer_decomposition/                # Stage 3: Fine-tuned 3-class BiRefNet + LayerD
-│   ├── src/layerd/                     # Core package (matting, models, data, evaluation)
-│   ├── configs/semantic_train.yaml     # Training configuration
-│   ├── tools/                          # Training, inference & Crello matting scripts
-│   ├── scripts/                        # Dataset preprocessing & layer assembly helpers
-│   ├── tests/                          # Unit tests
-│   └── pyproject.toml
-├── scripts/
-│   ├── run_pipeline.sh                 # End-to-end 4-stage inference runner
-│   ├── organize_layers.py              # Bottom-to-top RGBA layer merger
-│   └── download_checkpoint.sh          # Checkpoint downloader
-├── evaluation/                         # Crello & multi-layer evaluation suite
-│   ├── eval.py
-│   ├── src/
-│   └── tests/
-├── examples/                           # Sample input collages & decomposed RGBA outputs
-├── pyproject.toml
-├── requirements.txt
-└── uv.lock
-```
-
 ## Acknowledgments
-
-Built upon [LayerD](https://github.com/CyberAgentAILab/layerd), [BiRefNet](https://github.com/ZhengPeng7/BiRefNet), [LaMa](https://github.com/advimman/lama), and [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR). Developed for the NTU Deep Learning for Computer Vision (DLCV) final project.
+Built on [LayerD](https://github.com/CyberAgentAILab/layerd), [BiRefNet](https://github.com/ZhengPeng7/BiRefNet), [LaMa](https://github.com/advimman/lama), and [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) for the NTU DLCV final project.

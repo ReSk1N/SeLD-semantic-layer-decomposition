@@ -101,7 +101,7 @@ def main():
     ap.add_argument("--debug_masks", action="store_true")
     args = ap.parse_args()
 
-    # ... (路徑初始化與檢查，同原程式碼) ...
+    # Ensure images_dir, result_dir, and working directories exist
     images_dir, result_dir, out_dir = Path(args.images_dir), Path(args.result_dir), Path(args.out_dir)
     work_root = Path("_lama_work")
     work_img_dir, work_mask_dir = work_root / "images", work_root / "masks"

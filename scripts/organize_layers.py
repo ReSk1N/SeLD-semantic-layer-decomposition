@@ -3,11 +3,10 @@ import shutil
 import json
 import logging
 from pathlib import Path
-from PIL import Image  # 必須安裝: pip install Pillow
+from PIL import Image
 import argparse
-# --- 設定路徑 ---
 
-PADDING = 2  # 必須與 text_process.py 中的 PADDING 預設值一致
+PADDING = 2  # Must match text_process.py PADDING
 
 def ensure_dir(path):
     if not os.path.exists(path):
@@ -57,21 +56,13 @@ def organize_piccollage_layers(text_dir, other_dir, output_dir):
             print(f"[警告] 跳過 {folder_name}: 無法決定畫布尺寸 (找不到 background 或 foreground)")
             continue
 
-        # ==========================================
-        # 處理順序：由下到上 (Bottom -> Top)
-        # 順序：背景 -> 前景 -> 文字
-        # 命名格式：{folder_name}_{current_layer_idx}.png
-        # ==========================================
-
-        # --- 2. 處理背景層 (Bottom) ---
+        # Order bottom-to-top: background -> foreground -> text ({folder_name}_{idx}.png)
         if bg_file.exists():
             new_name = f"{folder_name}_{current_layer_idx}.png"
             shutil.copy(bg_file, output_path / new_name)
             current_layer_idx += 1
 
-        # --- 3. 處理前景層 (Middle) ---
         if other_folder_path.exists():
-            # 確保前景層依照檔名排序 (例如 foreground_00, foreground_01...)
             foreground_files = sorted([
                 f for f in other_folder_path.glob("foreground_*.png")
                 if f.name.startswith("foreground_")
@@ -81,7 +72,6 @@ def organize_piccollage_layers(text_dir, other_dir, output_dir):
                 shutil.copy(f, output_path / new_name)
                 current_layer_idx += 1
 
-        # --- 4. 處理文字層 (Top) - 貼回全尺寸畫布 ---
         json_path = text_folder_path / "bbox_info.json"
         
         if text_folder_path.exists() and json_path.exists():

@@ -8,58 +8,47 @@ from pathlib import Path
 from tqdm import tqdm
 from paddleocr import PaddleOCR
 import argparse
-# ==========================================
-# 0. 參數設定區 (Configuration)
-# ==========================================
 
-# --- [路徑設定] ---
-# --- [PaddleOCR 模型設定] ---
+# PaddleOCR settings
 OCR_LANG = 'ch'
 OCR_DET_LIMIT_SIDE_LEN = 1280
 OCR_DET_DB_THRESH = 0.2
 OCR_DET_DB_BOX_THRESH = 0.5
 OCR_DET_DB_UNCLIP_RATIO = 2.2
 
-# --- [合併邏輯設定 - 水平 (同一行)] ---
+# Horizontal merge (same line)
 MERGE_H_X_THRESH_RATIO = 2.5
 MERGE_H_Y_IOU_THRESH = 0.4
 MERGE_H_COLOR_THRESH = 100
 MERGE_H_ANGLE_THRESH = 10
 
-# --- [合併邏輯設定 - 垂直 (同一段落)] ---
+# Vertical merge (same paragraph)
 MERGE_V_Y_THRESH_RATIO = 1.0
 MERGE_V_HEIGHT_THRESH = 0.8
 MERGE_V_COLOR_THRESH = 50
 MERGE_V_ALIGN_THRESH = 20
 MERGE_V_ANGLE_THRESH = 10
 
-# --- [圖像處理與裁切設定] ---
+# Cropping & alpha filtering
 PADDING = 2
 CLEAN_EDGE_THRESHOLD = 180
 CLEAN_EDGE_KERNEL_SIZE = 1
 FINAL_CROP_THRESHOLD = 210
 FINAL_CROP_KERNEL_SIZE = 3
 
-# --- [Layer 輸出：顏色過濾設定] ---
-FINAL_LAYER_COLOR_THRESH = 60   # 彩色字：距離門檻
-FINAL_LAYER_MIN_ALPHA = 10      # 過濾後太淡 alpha 直接砍掉
-GRAY_TEXT_S_THRESH = 70         # 白字/黑字：規則式過濾的 S 門檻
+FINAL_LAYER_COLOR_THRESH = 60
+FINAL_LAYER_MIN_ALPHA = 10
+GRAY_TEXT_S_THRESH = 70
 
-# --- [新增：遮罩模式設定] ---
-COMPLICATED_MASK = True         # True: 輸出精細文字筆畫遮罩; False: 輸出長方形框遮罩
-COMPLICATED_DILATE_PX = 5       # 精細模式下的額外膨脹像素
+COMPLICATED_MASK = True  # stroke-level mask instead of rectangular bbox mask
+COMPLICATED_DILATE_PX = 5
 
-# --- [Raw bbox mask 輸出設定] ---
-RAW_MASK_PADDING_PX = 2         # BBox 模式的膨脹
-RAW_MASK_DILATE_PX = 2          # BBox 模式的額外膨脹
-RAW_MASK_BLUR_KSIZE = 0         # 0=不模糊
+RAW_MASK_PADDING_PX = 2
+RAW_MASK_DILATE_PX = 2
+RAW_MASK_BLUR_KSIZE = 0
 
-# --- [日誌設定] ---
 logging.getLogger("ppocr").setLevel(logging.WARNING)
 
-# ==========================================
-# 1. 工具函式
-# ==========================================
 
 def imread_unicode(path):
     stream = np.fromfile(path, dtype=np.uint8)
@@ -96,9 +85,6 @@ def color_distance(hsv1, hsv2):
     h2, s2, v2 = hsv2
     h_diff = min(abs(h1 - h2), 180 - abs(h1 - h2)) * 2
     return np.sqrt(h_diff**2 + abs(s1 - s2)**2 + (abs(v1 - v2) * 0.8)**2)
-
-def is_chinese(text):
-    return any('\u4e00' <= char <= '\u9fff' for char in text)
 
 def get_local_text_mask(bbox, img_original):
     h_img, w_img = img_original.shape[:2]
@@ -243,57 +229,15 @@ def merge_vertical_boxes(bbox_list, y_thresh_ratio, height_thresh, color_thresh,
     if pending: final_res.append(TextBBox.from_group(pending))
     return final_res
 
-def get_ocr_score(img, ocr_engine):
-    try:
-        res = ocr_engine.ocr(img, det=False, cls=False, rec=True)
-        if res and res[0]:
-            t, s = res[0]
-            return s - (0.5 if sum(c.isalnum() for c in t)/(len(t)+1e-5) < 0.5 else 0) - (0.2 if len(t) < 2 else 0)
-    except: pass
-    return -1.0
-'''
 def process_final_layer(bbox, img_original, ocr_engine):
     local_mask, (x1, y1, x2, y2) = get_local_text_mask(bbox, img_original)
-    if local_mask is None: return None
-    alpha = cv2.GaussianBlur(local_mask, (3, 3), 0)
-    alpha[alpha < FINAL_LAYER_MIN_ALPHA] = 0
-    bgr = img_original[y1:y2, x1:x2][:,:,:3] if img_original.shape[2]==4 else img_original[y1:y2, x1:x2]
-    final_rgba = cv2.merge([*cv2.split(bgr), alpha])
-    
-    img_cls = preprocess_for_detection(final_rgba)
-    h, w = img_cls.shape[:2]
-    proc_img, base_angle = (cv2.rotate(img_cls, cv2.ROTATE_90_CLOCKWISE), 90) if h > w * 1.2 else (img_cls, 0)
-    try:
-        direction, conf = ocr_engine.ocr(proc_img, det=False, rec=False, cls=True)[0]
-    except: direction, conf = '0', 0
-    
-    rot_needed = 180 if (direction == '180' and conf > 0.85) or (get_ocr_score(cv2.rotate(proc_img, cv2.ROTATE_180), ocr_engine) > get_ocr_score(proc_img, ocr_engine)) else 0
-    out = final_rgba
-    if base_angle == 90: out = cv2.rotate(out, cv2.ROTATE_90_CLOCKWISE)
-    if rot_needed == 180: out = cv2.rotate(out, cv2.ROTATE_180)
-    return out
-'''
-def process_final_layer(bbox, img_original, ocr_engine):
-    """
-    處理最終圖層：僅提取文字筆畫遮罩，並維持原始圖像中的方向與角度。
-    """
-    # 1. 取得局部遮罩與座標範圍
-    local_mask, (x1, y1, x2, y2) = get_local_text_mask(bbox, img_original)
-    if local_mask is None: 
+    if local_mask is None:
         return None
 
-    # 2. 生成 Alpha 通道 (邊緣羽化處理)
     alpha = cv2.GaussianBlur(local_mask, (3, 3), 0)
     alpha[alpha < FINAL_LAYER_MIN_ALPHA] = 0
-    
-    # 3. 取得原始裁切區域的 BGR 內容
-    # 判斷原圖是否有 Alpha 通道，確保只取 BGR
-    bgr = img_original[y1:y2, x1:x2][:,:,:3] if img_original.shape[2] == 4 else img_original[y1:y2, x1:x2]
-    
-    # 4. 合併為 RGBA 並直接回傳 (不再進行方向偵測與旋轉)
-    final_rgba = cv2.merge([*cv2.split(bgr), alpha])
-    
-    return final_rgba
+    bgr = img_original[y1:y2, x1:x2][:, :, :3] if img_original.shape[2] == 4 else img_original[y1:y2, x1:x2]
+    return cv2.merge([*cv2.split(bgr), alpha])
 
 def get_processing_tasks(input_path):
     p = Path(input_path)

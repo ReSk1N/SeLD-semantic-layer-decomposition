@@ -25,68 +25,44 @@ def build_birefnet(card: str = "cyberagent/layerd-birefnet", num_classes: int = 
     if num_classes > 1:
         print(f"MODIFYING BiRefNet heads for {num_classes} classes...")
         
-        # 1. Update Config safely
         if hasattr(model, 'config'):
-            # Fix for AttributeError: 'Config' object has no attribute 'id2label'
-            # BiRefNetConfig might not initialize these by default
             if not hasattr(model.config, 'id2label') or model.config.id2label is None:
                 model.config.id2label = {i: f"LABEL_{i}" for i in range(num_classes)}
-            
             if not hasattr(model.config, 'label2id') or model.config.label2id is None:
                 model.config.label2id = {f"LABEL_{i}": i for i in range(num_classes)}
-                
             model.config.num_labels = num_classes
+            if isinstance(model.config, object) and not isinstance(model.config, dict):
+                try:
+                    setattr(model.config, 'num_classes', num_classes)
+                except Exception:
+                    pass
 
-            # Also update the internal Config object if it exists (BiRefNet has self.config)
-            # Based on birefnet.py, the model has a 'self.config' attribute which is an instance of Config()
-            # This is SEPARATE from model.config (PretrainedConfig). We might need to check both.
-            if hasattr(model, 'config') and isinstance(model.config, object) and not isinstance(model.config, dict):
-                 # Try to set it on the internal config if it allows dynamic attributes
-                 try:
-                     setattr(model.config, 'num_classes', num_classes)
-                 except:
-                     pass
-
-        # 2. TARGETED SURGERY based on birefnet.py analysis
-        # We need to change:
-        # - decoder.conv_out1 (The main output)
-        # - decoder.conv_ms_spvn_X (Multi-scale supervision)
-        # - decoder.gdt_convs_pred_X (Gradient-guided supervision)
-        
-        # Find the decoder
         decoder = getattr(model, 'decoder', None)
         if decoder is None:
-             print("ERROR: Could not find 'decoder' module in model!")
-             return model
+            print("ERROR: Could not find 'decoder' module in model!")
+            return model
 
-        # Scan for specific named layers we know exist from birefnet.py
+        # Replace main, multi-scale supervision, and gradient-guided prediction heads
         target_names = [
-            'conv_out1',          # Main output
-            'conv_ms_spvn_4',     # Aux output 4
-            'conv_ms_spvn_3',     # Aux output 3
-            'conv_ms_spvn_2',     # Aux output 2
-            'gdt_convs_pred_4',   # Refined output 4
-            'gdt_convs_pred_3',   # Refined output 3
-            'gdt_convs_pred_2',   # Refined output 2
+            'conv_out1',
+            'conv_ms_spvn_4',
+            'conv_ms_spvn_3',
+            'conv_ms_spvn_2',
+            'gdt_convs_pred_4',
+            'gdt_convs_pred_3',
+            'gdt_convs_pred_2',
         ]
 
         replaced_count = 0
-        
         for name, module in decoder.named_children():
-            # Check if this module is one of our targets
             if name in target_names:
-                # Case A: It's a Sequential (like conv_out1 or gdt_convs_pred)
                 if isinstance(module, nn.Sequential):
                     for i, layer in enumerate(module):
                         if isinstance(layer, nn.Conv2d) and layer.out_channels == 1:
                             _replace_conv(module, i, layer, num_classes)
                             replaced_count += 1
                             print(f"   -> Replaced {name}.{i}")
-                            
-                # Case B: It's a direct Conv2d (like conv_ms_spvn)
                 elif isinstance(module, nn.Conv2d) and module.out_channels == 1:
-                    # We can't replace 'module' directly because we need to set the attribute on the parent
-                    # So we construct a new one and set it on 'decoder'
                     new_conv = _create_new_conv(module, num_classes)
                     setattr(decoder, name, new_conv)
                     replaced_count += 1

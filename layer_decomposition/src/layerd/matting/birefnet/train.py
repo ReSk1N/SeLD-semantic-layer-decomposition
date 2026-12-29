@@ -23,8 +23,7 @@ from tqdm import tqdm
 from layerd.evaluation import build_metrics_cfg
 from layerd.utils import read_json, save_json, save_yaml, set_seed
 
-# Import your custom modules
-from .semantic_dataset import SemanticLayerDataset 
+from .semantic_dataset import SemanticLayerDataset
 from .change_structure import build_birefnet
 
 from layerd.matting.birefnet import build_dataloader_cfg
@@ -32,62 +31,36 @@ from layerd.matting.birefnet.loss import PixLoss, build_loss_cfg
 
 logger = logging.getLogger(__name__)
 
-# =========== Freeze BN ===========
-def freeze_bn(model):
-    for module in model.modules():
-        if isinstance(module, torch.nn.BatchNorm2d):
-            module.eval()
-# ====================================
 
-# =========== Robust Loading Helper ===========
 def load_robust_weights(model, path):
     logger.info(f"Loading weights from: {path}")
-    state_dict = None
-    
-    # 1. Load File
     if path.endswith(".safetensors"):
-        try:
-            from safetensors.torch import load_file
-            state_dict = load_file(path, device="cpu")
-        except ImportError:
-            raise ImportError("Please install safetensors: pip install safetensors")
+        from safetensors.torch import load_file
+        state_dict = load_file(path, device="cpu")
     else:
-        # Fallback for .pth / .bin
         try:
             checkpoint = torch.load(path, map_location='cpu', weights_only=False)
         except Exception:
             checkpoint = torch.load(path, map_location='cpu')
-            
         state_dict = checkpoint.get('model_state_dict', checkpoint)
 
-    # 2. Key Remapping (The "Complicated" Thing)
+    # Remap DDP/torch.compile prefixes and BiRefNet squeeze_module naming variants
     new_state_dict = {}
     for k, v in state_dict.items():
         name = k.replace("module.", "").replace("_orig_mod.", "")
-        
-        # Remap squeeze_0 -> squeeze_module.0
         if name.startswith("squeeze_0."):
             name = name.replace("squeeze_0.", "squeeze_module.0.")
-        
-        # Remap decoder.squeeze_module -> squeeze_module
         if name.startswith("decoder.squeeze_module"):
-             name = name.replace("decoder.squeeze_module", "squeeze_module")
-             
+            name = name.replace("decoder.squeeze_module", "squeeze_module")
         new_state_dict[name] = v
 
-    # 3. Load into Model
     missing, unexpected = model.load_state_dict(new_state_dict, strict=False)
-    
     if missing:
-        # Filter out non-critical missing keys if necessary
         logger.warning(f"Missing keys: {len(missing)} (e.g. {missing[:3]})")
     if unexpected:
         logger.warning(f"Unexpected keys: {len(unexpected)}")
-        
-    logger.info("Robust loading complete.")
-# ===============================================
 
-# =========== Visualization Helper ===========
+
 def denormalize(tensor):
     mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1).to(tensor.device)
     std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1).to(tensor.device)

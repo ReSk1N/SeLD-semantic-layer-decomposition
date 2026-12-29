@@ -4,44 +4,21 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class MultiClassIoULoss(nn.Module):
-    """
-    IoU Loss for Multi-Class Segmentation.
-    Computes (1 - IoU) for each class and averages them.
-    Expects raw logits (B, C, H, W) and target indices (B, H, W).
-    """
     def __init__(self, num_classes: int = 3, epsilon: float = 1e-6) -> None:
         super().__init__()
         self.num_classes = num_classes
         self.epsilon = epsilon
 
     def forward(self, pred_logits: torch.Tensor, target_indices: torch.Tensor) -> torch.Tensor:
-        # 1. Softmax to get probabilities
-        pred_probs = F.softmax(pred_logits, dim=1) # [B, C, H, W]
-        
-        # 2. One-Hot Encode Target
-        # target: [B, H, W] -> [B, H, W, C] -> [B, C, H, W]
+        pred_probs = F.softmax(pred_logits, dim=1)
         target_one_hot = F.one_hot(target_indices, num_classes=self.num_classes).permute(0, 3, 1, 2).float()
-        
-        # 3. Intersection & Union
-        intersection = (pred_probs * target_one_hot).sum(dim=(2, 3)) # [B, C]
+        intersection = (pred_probs * target_one_hot).sum(dim=(2, 3))
         union = (pred_probs + target_one_hot).sum(dim=(2, 3)) - intersection
-        
-        # 4. IoU
         iou = (intersection + self.epsilon) / (union + self.epsilon)
-        
-        # 5. Loss = 1 - Mean IoU
         return 1 - iou.mean()
 
 class MultiClassTverskyLoss(nn.Module):
-    """
-    Tversky Loss for Multi-Class Segmentation.
-    Parameters:
-        alpha: Weight for False Positives (Punish grabbing background/wrong objects)
-        beta: Weight for False Negatives (Punish missing the target)
-    
-    If alpha=beta=0.5, this is Dice Coefficient (similar to IoU).
-    If alpha=0.7, beta=0.3, we punish False Positives harder -> Fixes "Grabbing Element B".
-    """
+    """Asymmetric Tversky loss; alpha > beta penalizes false positives harder to avoid grabbing adjacent elements."""
     def __init__(self, num_classes: int = 3, alpha: float = 0.7, beta: float = 0.3, epsilon: float = 1e-6) -> None:
         super().__init__()
         self.num_classes = num_classes
@@ -50,48 +27,26 @@ class MultiClassTverskyLoss(nn.Module):
         self.epsilon = epsilon
 
     def forward(self, pred_logits: torch.Tensor, target_indices: torch.Tensor) -> torch.Tensor:
-        # 1. Softmax
-        pred_probs = F.softmax(pred_logits, dim=1) # [B, C, H, W]
-        
-        # 2. One-Hot Target
+        pred_probs = F.softmax(pred_logits, dim=1)
         target_one_hot = F.one_hot(target_indices, num_classes=self.num_classes).permute(0, 3, 1, 2).float()
-        
-        # 3. True Positives (TP), False Positives (FP), False Negatives (FN)
-        # Sum over spatial dims (H, W) -> [B, C]
         tp = (pred_probs * target_one_hot).sum(dim=(2, 3))
         fp = (pred_probs * (1 - target_one_hot)).sum(dim=(2, 3))
         fn = ((1 - pred_probs) * target_one_hot).sum(dim=(2, 3))
-        
-        # 4. Tversky Index
         tversky = (tp + self.epsilon) / (tp + self.alpha * fp + self.beta * fn + self.epsilon)
-        
-        # 5. Loss = 1 - Mean Tversky
         return 1 - tversky.mean()
 
 class PixLoss(nn.Module):
-    """
-    Pixel loss supporting Weighted CE and Multi-Class IoU.
-    """
-    # [FIX] Added class_weights parameter here
     def __init__(self, lambdas_pix_last: dict[str, float], class_weights: list[float] = None) -> None:
         super().__init__()
         self.lambdas_pix_last = lambdas_pix_last
         self.criterions_last: dict[str, nn.Module] = {}
-        
-        # --- 1. Cross Entropy with Class Weights ---
-        # If class_weights provided (e.g. [1.0, 10.0, 10.0]), use them to fight imbalance
-        weight_tensor = None
-        if class_weights is not None:
-            # We create the tensor but don't move to device yet (handled in forward)
-            weight_tensor = torch.tensor(class_weights).float()
-            
+
+        weight_tensor = torch.tensor(class_weights).float() if class_weights is not None else None
         if "ce" in self.lambdas_pix_last and self.lambdas_pix_last["ce"] > 0:
             self.criterions_last["ce"] = nn.CrossEntropyLoss(
-                weight=weight_tensor, 
+                weight=weight_tensor,
                 ignore_index=255
             )
-        
-        # --- 2. Multi-Class IoU ---
         if "iou" in self.lambdas_pix_last and self.lambdas_pix_last["iou"] > 0:
             self.criterions_last["iou"] = MultiClassIoULoss(num_classes=3)
 
